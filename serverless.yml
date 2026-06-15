@@ -1,0 +1,128 @@
+service: aws-lambda-demo
+
+frameworkVersion: '4'
+
+provider:
+  name: aws
+  runtime: nodejs20.x
+  region: us-east-1
+  stage: ${opt:stage, 'dev'}
+  environment:
+    IS_LOCAL: ${env:IS_LOCAL, 'false'}
+    DYNAMODB_TABLE: Items
+    S3_BUCKET: demo-bucket
+    SQS_QUEUE_URL: ${env:SQS_QUEUE_URL, 'http://localhost:4566/000000000000/demo-queue'}
+    SNS_TOPIC_ARN: ${env:SNS_TOPIC_ARN, 'arn:aws:sns:us-east-1:000000000000:demo-topic'}
+    SSM_PARAM_PATH: /demo/config
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:Scan
+          Resource: !GetAtt ItemsTable.Arn
+        - Effect: Allow
+          Action:
+            - s3:GetObject
+            - s3:PutObject
+          Resource: !Sub 'arn:aws:s3:::demo-bucket/*'
+        - Effect: Allow
+          Action:
+            - sqs:SendMessage
+            - sqs:ReceiveMessage
+            - sqs:DeleteMessage
+            - sqs:GetQueueAttributes
+          Resource: !GetAtt DemoQueue.Arn
+        - Effect: Allow
+          Action:
+            - sns:Publish
+          Resource: !Ref DemoTopic
+        - Effect: Allow
+          Action:
+            - ssm:GetParameter
+          Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/demo/config'
+
+build:
+  esbuild:
+    bundle: true
+    minify: false
+    sourcemap: true
+    target: node20
+    platform: node
+
+functions:
+  getItems:
+    handler: src/handlers/api.getItems
+    events:
+      - http:
+          path: /items
+          method: get
+          cors: true
+
+  postItems:
+    handler: src/handlers/api.postItems
+    events:
+      - http:
+          path: /items
+          method: post
+          cors: true
+
+  publishSns:
+    handler: src/handlers/api.publishSns
+    events:
+      - http:
+          path: /publish
+          method: post
+          cors: true
+
+  s3Consumer:
+    handler: src/handlers/s3Consumer.handler
+    events:
+      - s3:
+          bucket: demo-bucket
+          event: s3:ObjectCreated:*
+          existing: false
+
+  sqsConsumer:
+    handler: src/handlers/sqsConsumer.handler
+    events:
+      - sqs:
+          arn: !GetAtt DemoQueue.Arn
+          batchSize: 10
+          functionResponseType: ReportBatchItemFailures
+
+resources:
+  Resources:
+    ItemsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: Items
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: id
+            AttributeType: S
+        KeySchema:
+          - AttributeName: id
+            KeyType: HASH
+
+    DemoQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: demo-queue
+        VisibilityTimeout: 30
+        RedrivePolicy:
+          deadLetterTargetArn: !GetAtt DemoDLQ.Arn
+          maxReceiveCount: 3
+
+    DemoDLQ:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: demo-queue-dlq
+        MessageRetentionPeriod: 1209600
+
+    DemoTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: demo-topic
